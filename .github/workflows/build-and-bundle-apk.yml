@@ -18,7 +18,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-          cache: npm
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-go@v5
         with:
@@ -27,16 +26,22 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Install dependencies
+      - name: Generate npm lockfile and install dependencies
         run: npm install
+      - name: Run JavaScript integrity tests
+        run: npm run test:js
+      - name: Audit stack composition
+        run: npm run audit:stack
       - name: Build web application
         run: npm run build
       - name: Build parity targets
         run: |
           cargo test --manifest-path backend/rust/Cargo.toml
           cd backend/go && go test ./...
-      - name: Upload web build
+      - name: Upload web build and generated lockfile
         uses: actions/upload-artifact@v4
         with:
           name: sign-seal-web-dist
-          path: dist/
+          path: |
+            dist/
+            package-lock.json
