@@ -1,0 +1,32 @@
+<script setup>
+import { computed, onMounted, ref } from 'vue';
+import { createDemoPdf, inspectPdf } from './services/DocumentService.js';
+import { putRecord, listRecords, deleteRecord } from './services/VaultStorage.js';
+const envelopes=ref([]),active=ref(null),notice=ref('Local vault ready'),busy=ref(false),pageCount=ref(0),pdfUrl=ref('');
+const disclosure='SIGN-SEAL records signer-declared information, signature intent, and document-integrity evidence. It does not verify a signer’s real-world identity, provide a trusted timestamp, or guarantee legal enforceability. Laws and requirements vary by jurisdiction. Review them before relying on this workflow.';
+const activeTitle=computed(()=>active.value?.title||'Select a document');
+async function refresh(){try{envelopes.value=await listRecords('envelopes');}catch(e){notice.value=e.message;}}
+async function makeDemo(){busy.value=true;try{const bytes=await createDemoPdf();const id=crypto.randomUUID();const assetId=crypto.randomUUID();await putRecord('document_assets',{id:assetId,name:'sign-seal-demo.pdf',mimeType:'application/pdf',bytes,createdAt:new Date().toISOString()});const e={id,title:'Generated demo agreement',state:'draft',createdAt:new Date().toISOString(),sourceAssetId:assetId,pageCount:2,pageOrder:[0,1],signers:[{id:crypto.randomUUID(),displayName:'Alex Example',role:'Signer',order:1,status:'pending',identityAssurance:'SELF_ATTESTED',deliveryStatus:'NOT_SENT'}],fields:[],deliveryStatus:'NOT_SENT',demo:true};await putRecord('envelopes',e);await refresh();await openEnvelope(e);notice.value='Demo created locally. No network request was made.';}catch(e){notice.value=e.message;}finally{busy.value=false;}}
+async function openEnvelope(e){active.value=e;const assets=await listRecords('document_assets');const asset=assets.find(a=>a.id===e.sourceAssetId);if(!asset){notice.value='Source document is missing from the local vault.';return;}if(pdfUrl.value)URL.revokeObjectURL(pdfUrl.value);pdfUrl.value=URL.createObjectURL(new Blob([asset.bytes],{type:'application/pdf'}));pageCount.value=(await inspectPdf(asset.bytes)).pageCount;}
+async function importFile(ev){const file=ev.target.files?.[0];if(!file)return;if(file.type!=='application/pdf'){notice.value='This build currently imports PDF files only. Image import is not yet enabled.';return;}busy.value=true;try{const bytes=new Uint8Array(await file.arrayBuffer());const info=await inspectPdf(bytes);const assetId=crypto.randomUUID(),e={id:crypto.randomUUID(),title:file.name,state:'draft',createdAt:new Date().toISOString(),sourceAssetId:assetId,pageCount:info.pageCount,pageOrder:Array.from({length:info.pageCount},(_,i)=>i),signers:[],fields:[],deliveryStatus:'NOT_SENT'};await putRecord('document_assets',{id:assetId,name:file.name,mimeType:file.type,bytes});await putRecord('envelopes',e);await refresh();await openEnvelope(e);notice.value='PDF imported into this device.';}catch(e){notice.value='Import failed: '+e.message;}finally{busy.value=false;ev.target.value='';}}
+async function removeDemo(e){if(!e.demo)return;await deleteRecord('envelopes',e.id);await refresh();if(active.value?.id===e.id){active.value=null;if(pdfUrl.value)URL.revokeObjectURL(pdfUrl.value);pdfUrl.value='';}notice.value='Demo envelope deleted.';}
+async function exportSource(){if(!active.value)return;const assets=await listRecords('document_assets');const asset=assets.find(a=>a.id===active.value.sourceAssetId);if(!asset)return;const url=URL.createObjectURL(new Blob([asset.bytes],{type:'application/pdf'}));const a=document.createElement('a');a.href=url;a.download=asset.name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);notice.value='Source PDF downloaded. This is not a completed signed PDF.';}
+onMounted(refresh);
+</script>
+<template>
+<div class="shell">
+  <header class="topbar"><div class="brand"><span class="seal">S</span><div><b>SIGN-SEAL</b><small>DOCUMENT & EVIDENCE STUDIO</small></div></div><div class="status"><i></i> LOCAL ONLY <span>·</span> OFFLINE-FIRST</div></header>
+  <main class="layout">
+    <aside class="rail"><div class="eyebrow">WORKSPACE</div><button class="nav active">▦ <span>Envelopes</span></button><button class="nav" @click="notice='Evidence verification UI is being built; no verification result is claimed yet.'">◈ <span>Verify evidence</span></button><div class="rail-foot">BUILD 70<br>DEVICE VAULT</div></aside>
+    <section class="main">
+      <div class="heading"><div><div class="eyebrow">YOUR PRIVATE WORKSPACE</div><h1>Documents, sealed locally.</h1><p>Prepare files and keep evidence on this device.</p></div><div class="actions"><label class="button secondary">Import PDF<input type="file" accept="application/pdf" hidden @change="importFile"></label><button class="button primary" :disabled="busy" @click="makeDemo">＋ New demo envelope</button></div></div>
+      <div class="notice"><b>Trust & legal notice</b><p>{{disclosure}}</p></div>
+      <div class="workspace">
+        <section class="documents"><div class="section-head"><h2>Recent envelopes</h2><span>{{envelopes.length}} LOCAL</span></div><div v-if="!envelopes.length" class="empty"><div class="empty-icon">▤</div><h3>Your workspace is clear</h3><p>Import a PDF or open a generated two-page demo to explore the local workflow.</p><button class="button primary" @click="makeDemo">Create demo envelope</button></div><button v-for="e in envelopes" :key="e.id" class="doc-row" :class="{chosen:active?.id===e.id}" @click="openEnvelope(e)"><span class="pdf-icon">PDF</span><span class="doc-meta"><b>{{e.title}}</b><small>{{e.pageCount}} pages · {{e.state}} · {{new Date(e.createdAt).toLocaleDateString()}}</small></span><span class="tag">{{e.demo?'DEMO':'DRAFT'}}</span></button></section>
+        <section class="preview"><div class="section-head"><h2>{{activeTitle}}</h2><span v-if="active">PDF PREVIEW</span></div><div v-if="pdfUrl" class="pdf-frame"><iframe :src="pdfUrl" title="Local PDF preview"></iframe><div class="preview-actions"><button class="button secondary" @click="exportSource">Download source PDF</button><button v-if="active?.demo" class="button danger" @click="removeDemo(active)">Delete demo</button></div></div><div v-else class="preview-empty"><div class="doc-illustration">▤</div><b>Document canvas</b><span>Select an envelope to inspect its PDF.</span></div></section>
+      </div>
+      <div class="footer-note"><span>◉ Data stays on this device</span><span>NOT SENT — share manually</span><span>{{notice}}</span></div>
+    </section>
+  </main>
+</div>
+</template>
