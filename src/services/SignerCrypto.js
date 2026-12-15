@@ -1,4 +1,4 @@
-import { getPublicKey, sign, verify } from '@noble/ed25519';
+import { getPublicKeyAsync, signAsync, verifyAsync } from '@noble/ed25519';
 import { sha256 } from '@noble/hashes/sha256';
 import { randomBytes, bytesToHex, hexToBytes } from '@noble/hashes/utils';
 
@@ -28,7 +28,7 @@ export async function createEncryptedSignerKey(passphrase) {
   const salt = randomBytes(16);
   const iv = randomBytes(12);
   try {
-    const publicKey = await getPublicKey(privateKey);
+    const publicKey = await getPublicKeyAsync(privateKey);
     const wrappingKey = await deriveWrappingKey(passphrase, salt);
     const encrypted = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, wrappingKey, privateKey);
     return {
@@ -59,8 +59,8 @@ export async function signWithEncryptedSignerKey(eventHash, session, passphrase)
       hexToBytes(session.encryptedPrivateKeyHex)
     );
     privateKey = new Uint8Array(decrypted);
-    const signature = await sign(hexToBytes(eventHash), privateKey);
-    const valid = await verify(signature, hexToBytes(eventHash), hexToBytes(session.publicKeyHex));
+    const signature = await signAsync(hexToBytes(eventHash), privateKey);
+    const valid = await verifyAsync(signature, hexToBytes(eventHash), hexToBytes(session.publicKeyHex));
     if (!valid) throw new Error('Ed25519 self-verification failed.');
     return bytesToHex(signature);
   } catch (error) {
@@ -73,7 +73,7 @@ export async function signWithEncryptedSignerKey(eventHash, session, passphrase)
 
 export async function verifyConsentProof(eventHash, publicKeyHex, signatureHex) {
   try {
-    return await verify(hexToBytes(signatureHex), hexToBytes(eventHash), hexToBytes(publicKeyHex));
+    return await verifyAsync(hexToBytes(signatureHex), hexToBytes(eventHash), hexToBytes(publicKeyHex));
   } catch {
     return false;
   }
