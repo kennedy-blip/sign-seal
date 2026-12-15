@@ -4,6 +4,7 @@ import { createDemoPdf, inspectPdf, exportVisiblePdf } from './services/Document
 import { putRecord, listRecords, deleteRecord } from './services/VaultStorage.js';
 import { createEvidencePackage } from './services/EvidenceExport.js';
 import { recordSignerConsent } from './services/SignerWorkflow.js';
+import { shareOrDownload } from './services/ShareService.js';
 
 const envelopes = ref([]);
 const active = ref(null);
@@ -144,13 +145,13 @@ function fieldStyle(field) {
 async function exportPreparedPdf() {
   if (!active.value || !currentBytes.value) return;
   const bytes = await exportVisiblePdf(currentBytes.value, active.value.fields || []);
-  const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = active.value.title.replace(/\.pdf$/i, '') + '-prepared.pdf';
-  anchor.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-  notice.value = 'Prepared PDF downloaded with field outlines only. No signature was applied.';
+  await shareOrDownload({
+    bytes,
+    filename: active.value.title.replace(/\.pdf$/i, '') + '-prepared.pdf',
+    mimeType: 'application/pdf',
+    title: 'Share prepared SIGN-SEAL PDF'
+  });
+  notice.value = 'Prepared PDF shared or downloaded with field outlines only. No signature was applied.';
 }
 
 async function recordConsent() {
@@ -176,12 +177,12 @@ async function exportEvidencePackage() {
   if (!active.value) return;
   try {
     const { bytes, manifest } = await createEvidencePackage(active.value);
-    const url = URL.createObjectURL(new Blob([bytes], { type: 'application/zip' }));
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = active.value.title.replace(/\.pdf$/i, '') + '-evidence.zip';
-    anchor.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    await shareOrDownload({
+      bytes,
+      filename: active.value.title.replace(/\.pdf$/i, '') + '-evidence.zip',
+      mimeType: 'application/zip',
+      title: 'Share SIGN-SEAL evidence package'
+    });
     notice.value = manifest.evidenceStatus === 'PREPARATION_ONLY_NO_AUDIT_EVENTS'
       ? 'Evidence package exported. It contains preparation metadata only; no signer audit events exist yet.'
       : 'Evidence package exported. Review its verification report and trust limitations.';
