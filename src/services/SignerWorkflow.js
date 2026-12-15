@@ -1,0 +1,109 @@
+import { sha256Hex } from './SignerCrypto.js';
+import { hashAuditEvent, verifyAuditChain, ZERO_HASH } from './AuditChain.js';
+import { openVault } from './VaultStorage.js';
+
+const CONSENT_VERSION = 'SIGN-SEAL-CONSENT-1';
+
+export function buildConsentEvent({
+  envelopeId, signerId, displayName, documentBytes, consentText,
+  sequence = 1, previousHash = ZERO_HASH, timestampUtc = new Date().toISOString()
+}) {
+  if (!envelopeId || !signerId || !displayName?.trim() || !consentText?.trim()) {
+    throw new Error('Envelope, signer name, and explicit consent text are required.');
+  }
+  const payload = {
+    consentAccepted: true,
+    consentText,
+    identityAssurance: 'SELF_ATTESTED',
+    evidenceClass: 'LOCAL_CONSENT_RECORD'
+  };
+  const payloadSha256 = sha256Hex(new TextEncoder().encode(JSON.stringify(payload)));
+  const event = {
+    sequence,
+    envelopeId,
+    eventId: crypto.randomUUID(),
+    timestampUtc,
+    timestampSource: 'DEVICE_CLOCK',
+    actorId: signerId,
+    actorDisplayName: displayName.trim(),
+    actorRole: 'Signer',
+    action: 'SIGNER_CONSENT_RECORDED',
+    documentSha256: sha256Hex(new Uint8Array(documentBytes)),
+    payloadSha256,
+    previousHash,
+    consentVersion: CONSENT_VERSION,
+    signerPublicKeyHex: '',
+    ...payload
+  };
+  event.hash = hashAuditEvent(event);
+  return event;
+}
+
+export async function recordSignerConsent({ envelopeId, displayName, documentBytes, consentAccepted }) {
+  if (consentAccepted !== true) throw new Error('Consent must be explicitly accepted.');
+  const signerId = crypto.randomUUID();
+  const consentText = 'I confirm that I reviewed this document and intend to record my acknowledgement in this local SIGN-SEAL workspace. I understand that my name is self-attested, the time is device-reported, and this record is not an identity-verified or standards-based PDF digital signature.';
+  const db = await openVault();
+
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(['audit_events', 'envelopes'], 'readwrite');
+    const eventStore = tx.objectStore('audit_events');
+    const envelopeStore = tx.objectStore('envelopes');
+    let envelope;
+    let events;
+    let loaded = 0;
+    let result;
+    let failure;
+
+    const appendWhenReady = () => {
+      loaded += 1;
+      if (loaded !== 2) return;
+      if (!envelope) {
+        failure = new Error('Envelope was not found in the local vault.');
+        tx.abort();
+        return;
+      }
+      const related = events.filter((event) => event.envelopeId === envelopeId)
+        .sort((a, b) => a.sequence - b.sequence);
+      const current = verifyAuditChain(related);
+      if (!current.valid) {
+        failure = new Error('Existing audit chain failed verification: ' + current.reason);
+        tx.abort();
+        return;
+      }
+      const previousHash = related.at(-1)?.hash || ZERO_HASH;
+      const event = buildConsentEvent({
+        envelopeId, signerId, displayName, documentBytes, consentText,
+        sequence: related.length + 1, previousHash
+      });
+      const signer = {
+        id: signerId,
+        displayName: displayName.trim(),
+        role: 'Signer',
+        order: (envelope.signers || []).length + 1,
+        status: 'consent_recorded',
+        identityAssurance: 'SELF_ATTESTED',
+        deliveryStatus: 'NOT_SENT',
+        consentEventId: event.eventId
+      };
+      const updatedEnvelope = {
+        ...envelope,
+        state: 'consent_recorded',
+        signers: [...(envelope.signers || []), signer],
+        updatedAt: new Date().toISOString()
+      };
+      eventStore.add(event);
+      envelopeStore.put(updatedEnvelope);
+      result = { event, envelope: updatedEnvelope };
+    };
+
+    const eventsRequest = eventStore.getAll();
+    eventsRequest.onsuccess = () => { events = eventsRequest.result; appendWhenReady(); };
+    const envelopeRequest = envelopeStore.get(envelopeId);
+    envelopeRequest.onsuccess = () => { envelope = envelopeRequest.result; appendWhenReady(); };
+
+    tx.oncomplete = () => { db.close(); resolve(result); };
+    tx.onerror = () => { db.close(); reject(failure || tx.error || new Error('Unable to record local consent.')); };
+    tx.onabort = () => { db.close(); reject(failure || tx.error || new Error('Consent transaction was cancelled.')); };
+  });
+}

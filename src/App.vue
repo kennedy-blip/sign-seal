@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue';
 import { createDemoPdf, inspectPdf, exportVisiblePdf } from './services/DocumentService.js';
 import { putRecord, listRecords, deleteRecord } from './services/VaultStorage.js';
 import { createEvidencePackage } from './services/EvidenceExport.js';
+import { recordSignerConsent } from './services/SignerWorkflow.js';
 
 const envelopes = ref([]);
 const active = ref(null);
@@ -13,6 +14,9 @@ const pageIndex = ref(0);
 const pdfCanvas = ref(null);
 const placingField = ref(false);
 const fieldType = ref('signature');
+const signerName = ref('');
+const consentAccepted = ref(false);
+const consentBusy = ref(false);
 const currentBytes = ref(null);
 let pdfDocument = null;
 let renderTask = null;
@@ -149,6 +153,25 @@ async function exportPreparedPdf() {
   notice.value = 'Prepared PDF downloaded with field outlines only. No signature was applied.';
 }
 
+async function recordConsent() {
+  if (!active.value || !currentBytes.value || !signerName.value.trim() || !consentAccepted.value) return;
+  consentBusy.value = true;
+  try {
+    const result = await recordSignerConsent({
+      envelopeId: active.value.id,
+      displayName: signerName.value,
+      documentBytes: currentBytes.value,
+      consentAccepted: consentAccepted.value
+    });
+    active.value = result.envelope;
+    envelopes.value = envelopes.value.map((item) => item.id === result.envelope.id ? result.envelope : item);
+    signerName.value = '';
+    consentAccepted.value = false;
+    notice.value = 'Self-attested consent was recorded in the local hash-linked audit trail. No PDF signature was applied.';
+  } catch (error) { notice.value = 'Consent record failed: ' + error.message; }
+  finally { consentBusy.value = false; }
+}
+
 async function exportEvidencePackage() {
   if (!active.value) return;
   try {
@@ -195,6 +218,12 @@ onMounted(refresh);
           <div class="page-toolbar"><button class="button secondary" :disabled="pageIndex===0" @click="pageIndex--;renderCurrentPage()">Previous</button><span>PAGE {{pageIndex+1}} / {{pageCount}}</span><button class="button secondary" :disabled="pageIndex>=pageCount-1" @click="pageIndex++;renderCurrentPage()">Next</button></div>
           <div class="field-toolbar"><select v-model="fieldType" aria-label="Field type"><option value="signature">Signature</option><option value="initials">Initials</option><option value="date">Date</option><option value="text">Text</option></select><button class="button primary" :class="{placing:placingField}" @click="placingField=!placingField">{{placingField?'Cancel placement':'＋ Place field'}}</button><span>{{(active.fields||[]).length}} FIELDS</span></div>
           <div class="page-scroll"><div class="page-stage" :class="{placing:placingField}"><canvas ref="pdfCanvas" @click="placeField"></canvas><div v-for="field in (active.fields||[]).filter(item=>item.pageIndex===pageIndex)" :key="field.id" class="field-marker" :style="fieldStyle(field)">{{field.type}}</div></div></div>
+          <section class="consent-panel">
+            <div><b>Signer self-attestation</b><p>Records an explicit local acknowledgement. This does not apply a PDF signature or verify identity.</p></div>
+            <input v-model="signerName" placeholder="Signer display name" aria-label="Signer display name">
+            <label><input v-model="consentAccepted" type="checkbox"> I reviewed the document and agree to record this acknowledgement.</label>
+            <button class="button primary" :disabled="consentBusy || !signerName.trim() || !consentAccepted" @click="recordConsent">{{ consentBusy ? "Recording..." : "Record local consent" }}</button>
+          </section>
           <div class="preview-actions"><button class="button secondary" @click="exportPreparedPdf">Export prepared PDF</button><button class="button secondary" @click="exportEvidencePackage">Export evidence ZIP</button><button v-if="active?.demo" class="button danger" @click="removeDemo(active)">Delete demo</button></div>
           <p class="preview-disclaimer">Field outlines are preparation metadata. Export does not create a signature or a standards-based PDF digital signature.</p>
         </div><div v-else class="preview-empty"><div class="doc-illustration">▤</div><b>Document canvas</b><span>Select an envelope to inspect its PDF.</span></div></section>
