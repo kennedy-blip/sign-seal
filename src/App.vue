@@ -18,6 +18,7 @@ const fieldType = ref('signature');
 const signerName = ref('');
 const consentAccepted = ref(false);
 const consentBusy = ref(false);
+const signerPassphrase = ref('');
 const currentBytes = ref(null);
 let pdfDocument = null;
 let renderTask = null;
@@ -162,12 +163,14 @@ async function recordConsent() {
       envelopeId: active.value.id,
       displayName: signerName.value,
       documentBytes: currentBytes.value,
-      consentAccepted: consentAccepted.value
+      consentAccepted: consentAccepted.value,
+      passphrase: signerPassphrase.value
     });
     active.value = result.envelope;
     envelopes.value = envelopes.value.map((item) => item.id === result.envelope.id ? result.envelope : item);
     signerName.value = '';
     consentAccepted.value = false;
+    signerPassphrase.value = '';
     notice.value = 'Self-attested consent was recorded in the local hash-linked audit trail. No PDF signature was applied.';
   } catch (error) { notice.value = 'Consent record failed: ' + error.message; }
   finally { consentBusy.value = false; }
@@ -222,8 +225,8 @@ onMounted(refresh);
           <section class="consent-panel">
             <div><b>Signer self-attestation</b><p>Records an explicit local acknowledgement. This does not apply a PDF signature or verify identity.</p></div>
             <input v-model="signerName" placeholder="Signer display name" aria-label="Signer display name">
-            <label><input v-model="consentAccepted" type="checkbox"> I reviewed the document and agree to record this acknowledgement.</label>
-            <button class="button primary" :disabled="consentBusy || !signerName.trim() || !consentAccepted" @click="recordConsent">{{ consentBusy ? "Recording..." : "Record local consent" }}</button>
+            <input v-model="signerPassphrase" type="password" minlength="12" autocomplete="off" placeholder="Local key passphrase (12+ chars)" aria-label="Local key passphrase"><label><input v-model="consentAccepted" type="checkbox"> I reviewed the document and agree to record this acknowledgement. The passphrase encrypts my local Ed25519 key.</label>
+            <button class="button primary" :disabled="consentBusy || !signerName.trim() || signerPassphrase.length < 12 || !consentAccepted" @click="recordConsent">{{ consentBusy ? "Recording..." : "Record local consent" }}</button>
           </section>
           <div class="preview-actions"><button class="button secondary" @click="exportPreparedPdf">Export prepared PDF</button><button class="button secondary" @click="exportEvidencePackage">Export evidence ZIP</button><button v-if="active?.demo" class="button danger" @click="removeDemo(active)">Delete demo</button></div>
           <p class="preview-disclaimer">Field outlines are preparation metadata. Export does not create a signature or a standards-based PDF digital signature.</p>

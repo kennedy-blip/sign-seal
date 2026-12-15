@@ -1,5 +1,5 @@
 import { zipSync, strToU8 } from 'fflate';
-import { sha256Hex } from './SignerCrypto.js';
+import { sha256Hex, verifyConsentProof } from './SignerCrypto.js';
 import { merkleRoot, verifyAuditChain } from './AuditChain.js';
 import { listRecords } from './VaultStorage.js';
 
@@ -24,7 +24,17 @@ export async function createEvidencePackage(envelope) {
   const hashes = events.map((event) => event.hash);
   const root = merkleRoot(hashes);
   const head = events.at(-1)?.hash;
-  const verification = verifyAuditChain(events, head, root);
+  const chainVerification = verifyAuditChain(events, head, root);
+  const signatureChecks = await Promise.all(events.map(async (event) => ({
+    eventId: event.eventId,
+    present: Boolean(event.signatureHex && event.signerPublicKeyHex),
+    valid: Boolean(event.signatureHex && event.signerPublicKeyHex) && await verifyConsentProof(event.hash, event.signerPublicKeyHex, event.signatureHex)
+  })));
+  const verification = {
+    ...chainVerification,
+    signatures: signatureChecks,
+    allPresentSignaturesValid: signatureChecks.every((item) => item.present && item.valid)
+  };
   const createdAt = new Date().toISOString();
 
   const manifest = {
@@ -53,7 +63,7 @@ export async function createEvidencePackage(envelope) {
       merkleRoot: root,
       verification
     },
-    evidenceStatus: events.length ? 'AUDIT_CHAIN_CHECKED' : 'PREPARATION_ONLY_NO_AUDIT_EVENTS',
+    evidenceStatus: !events.length ? 'PREPARATION_ONLY_NO_AUDIT_EVENTS' : (verification.valid && verification.allPresentSignaturesValid ? 'AUDIT_CHAIN_AND_EVENT_SIGNATURES_CHECKED' : 'AUDIT_CHAIN_OR_SIGNATURE_CHECK_FAILED'),
     limitations: [
       'Signer names and roles are self-attested and are not identity-verified.',
       'Timestamps are device-reported and are not trusted timestamps.',
