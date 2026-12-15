@@ -47,6 +47,7 @@ async function makeDemo() {
 
 async function openEnvelope(envelope) {
   active.value = envelope;
+  pdfDocument = null;
   pageIndex.value = 0;
   const assets = await listRecords('document_assets');
   const asset = assets.find((item) => item.id === envelope.sourceAssetId);
