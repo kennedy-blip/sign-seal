@@ -57,6 +57,8 @@ jobs:
           cd backend/go && go test ./...
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-34 build-tools;34.0.0'
       - name: Generate Android project
         run: |
           if [ ! -d android ]; then npx cap add android; fi
