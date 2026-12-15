@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue';
 import { createDemoPdf, inspectPdf, exportVisiblePdf } from './services/DocumentService.js';
 import { putRecord, listRecords, deleteRecord } from './services/VaultStorage.js';
+import { createEvidencePackage } from './services/EvidenceExport.js';
 
 const envelopes = ref([]);
 const active = ref(null);
@@ -148,6 +149,22 @@ async function exportPreparedPdf() {
   notice.value = 'Prepared PDF downloaded with field outlines only. No signature was applied.';
 }
 
+async function exportEvidencePackage() {
+  if (!active.value) return;
+  try {
+    const { bytes, manifest } = await createEvidencePackage(active.value);
+    const url = URL.createObjectURL(new Blob([bytes], { type: 'application/zip' }));
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = active.value.title.replace(/\\.pdf$/i, '') + '-evidence.zip';
+    anchor.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    notice.value = manifest.evidenceStatus === 'PREPARATION_ONLY_NO_AUDIT_EVENTS'
+      ? 'Evidence package exported. It contains preparation metadata only; no signer audit events exist yet.'
+      : 'Evidence package exported. Review its verification report and trust limitations.';
+  } catch (error) { notice.value = 'Evidence export failed: ' + error.message; }
+}
+
 async function removeDemo(envelope) {
   if (!envelope.demo) return;
   await deleteRecord('envelopes', envelope.id);
@@ -178,7 +195,7 @@ onMounted(refresh);
           <div class="page-toolbar"><button class="button secondary" :disabled="pageIndex===0" @click="pageIndex--;renderCurrentPage()">Previous</button><span>PAGE {{pageIndex+1}} / {{pageCount}}</span><button class="button secondary" :disabled="pageIndex>=pageCount-1" @click="pageIndex++;renderCurrentPage()">Next</button></div>
           <div class="field-toolbar"><select v-model="fieldType" aria-label="Field type"><option value="signature">Signature</option><option value="initials">Initials</option><option value="date">Date</option><option value="text">Text</option></select><button class="button primary" :class="{placing:placingField}" @click="placingField=!placingField">{{placingField?'Cancel placement':'＋ Place field'}}</button><span>{{(active.fields||[]).length}} FIELDS</span></div>
           <div class="page-scroll"><div class="page-stage" :class="{placing:placingField}"><canvas ref="pdfCanvas" @click="placeField"></canvas><div v-for="field in (active.fields||[]).filter(item=>item.pageIndex===pageIndex)" :key="field.id" class="field-marker" :style="fieldStyle(field)">{{field.type}}</div></div></div>
-          <div class="preview-actions"><button class="button secondary" @click="exportPreparedPdf">Export prepared PDF</button><button v-if="active?.demo" class="button danger" @click="removeDemo(active)">Delete demo</button></div>
+          <div class="preview-actions"><button class="button secondary" @click="exportPreparedPdf">Export prepared PDF</button><button class="button secondary" @click="exportEvidencePackage">Export evidence ZIP</button><button v-if="active?.demo" class="button danger" @click="removeDemo(active)">Delete demo</button></div>
           <p class="preview-disclaimer">Field outlines are preparation metadata. Export does not create a signature or a standards-based PDF digital signature.</p>
         </div><div v-else class="preview-empty"><div class="doc-illustration">▤</div><b>Document canvas</b><span>Select an envelope to inspect its PDF.</span></div></section>
       </div>
