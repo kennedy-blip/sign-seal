@@ -15,7 +15,9 @@ async function walk(dir) {
     if (['.ts', '.tsx'].includes(extname(item.name)) || item.name === 'tsconfig.json') {
       errors.push(path.slice(root.length + 1));
     }
-    if (['.vue', '.js', '.mjs', '.html'].includes(extname(item.name))) {
+    // Do not scan this policy script's own regular-expression literal.
+    if (path !== join(root, 'scripts', 'verify-no-ts.js') &&
+        ['.vue', '.js', '.mjs', '.html'].includes(extname(item.name))) {
       const source = await readFile(path, 'utf8');
       if (/lang\s*=\s*["']ts["']/.test(source)) errors.push(path.slice(root.length + 1) + ' (lang="ts")');
     }
