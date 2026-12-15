@@ -1,18 +1,168 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue';
-import { createDemoPdf, inspectPdf } from './services/DocumentService.js';
+import { createDemoPdf, inspectPdf, exportVisiblePdf } from './services/DocumentService.js';
 import { putRecord, listRecords, deleteRecord } from './services/VaultStorage.js';
-const envelopes=ref([]),active=ref(null),notice=ref('Local vault ready'),busy=ref(false),pageCount=ref(0),pdfUrl=ref('');
-const disclosure='SIGN-SEAL records signer-declared information, signature intent, and document-integrity evidence. It does not verify a signer’s real-world identity, provide a trusted timestamp, or guarantee legal enforceability. Laws and requirements vary by jurisdiction. Review them before relying on this workflow.';
-const activeTitle=computed(()=>active.value?.title||'Select a document');
-async function refresh(){try{envelopes.value=await listRecords('envelopes');}catch(e){notice.value=e.message;}}
-async function makeDemo(){busy.value=true;try{const bytes=await createDemoPdf();const id=crypto.randomUUID();const assetId=crypto.randomUUID();await putRecord('document_assets',{id:assetId,name:'sign-seal-demo.pdf',mimeType:'application/pdf',bytes,createdAt:new Date().toISOString()});const e={id,title:'Generated demo agreement',state:'draft',createdAt:new Date().toISOString(),sourceAssetId:assetId,pageCount:2,pageOrder:[0,1],signers:[{id:crypto.randomUUID(),displayName:'Alex Example',role:'Signer',order:1,status:'pending',identityAssurance:'SELF_ATTESTED',deliveryStatus:'NOT_SENT'}],fields:[],deliveryStatus:'NOT_SENT',demo:true};await putRecord('envelopes',e);await refresh();await openEnvelope(e);notice.value='Demo created locally. No network request was made.';}catch(e){notice.value=e.message;}finally{busy.value=false;}}
-async function openEnvelope(e){active.value=e;const assets=await listRecords('document_assets');const asset=assets.find(a=>a.id===e.sourceAssetId);if(!asset){notice.value='Source document is missing from the local vault.';return;}if(pdfUrl.value)URL.revokeObjectURL(pdfUrl.value);pdfUrl.value=URL.createObjectURL(new Blob([asset.bytes],{type:'application/pdf'}));pageCount.value=(await inspectPdf(asset.bytes)).pageCount;}
-async function importFile(ev){const file=ev.target.files?.[0];if(!file)return;if(file.type!=='application/pdf'){notice.value='This build currently imports PDF files only. Image import is not yet enabled.';return;}busy.value=true;try{const bytes=new Uint8Array(await file.arrayBuffer());const info=await inspectPdf(bytes);const assetId=crypto.randomUUID(),e={id:crypto.randomUUID(),title:file.name,state:'draft',createdAt:new Date().toISOString(),sourceAssetId:assetId,pageCount:info.pageCount,pageOrder:Array.from({length:info.pageCount},(_,i)=>i),signers:[],fields:[],deliveryStatus:'NOT_SENT'};await putRecord('document_assets',{id:assetId,name:file.name,mimeType:file.type,bytes});await putRecord('envelopes',e);await refresh();await openEnvelope(e);notice.value='PDF imported into this device.';}catch(e){notice.value='Import failed: '+e.message;}finally{busy.value=false;ev.target.value='';}}
-async function removeDemo(e){if(!e.demo)return;await deleteRecord('envelopes',e.id);await refresh();if(active.value?.id===e.id){active.value=null;if(pdfUrl.value)URL.revokeObjectURL(pdfUrl.value);pdfUrl.value='';}notice.value='Demo envelope deleted.';}
-async function exportSource(){if(!active.value)return;const assets=await listRecords('document_assets');const asset=assets.find(a=>a.id===active.value.sourceAssetId);if(!asset)return;const url=URL.createObjectURL(new Blob([asset.bytes],{type:'application/pdf'}));const a=document.createElement('a');a.href=url;a.download=asset.name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);notice.value='Source PDF downloaded. This is not a completed signed PDF.';}
+
+const envelopes = ref([]);
+const active = ref(null);
+const notice = ref('Local vault ready');
+const busy = ref(false);
+const pageCount = ref(0);
+const pageIndex = ref(0);
+const pdfCanvas = ref(null);
+const placingField = ref(false);
+const fieldType = ref('signature');
+const currentBytes = ref(null);
+let pdfDocument = null;
+let renderTask = null;
+
+const activeTitle = computed(() => active.value?.title || 'Select a document');
+const disclosure = 'SIGN-SEAL records signer-declared information, signature intent, and document-integrity evidence. It does not verify a signer’s real-world identity, provide a trusted timestamp, or guarantee legal enforceability. Laws and requirements vary by jurisdiction. Review them before relying on this workflow.';
+
+async function refresh() {
+  try { envelopes.value = await listRecords('envelopes'); }
+  catch (error) { notice.value = error.message; }
+}
+
+async function makeDemo() {
+  busy.value = true;
+  try {
+    const bytes = await createDemoPdf();
+    const id = crypto.randomUUID();
+    const assetId = crypto.randomUUID();
+    await putRecord('document_assets', { id: assetId, name: 'sign-seal-demo.pdf', mimeType: 'application/pdf', bytes, createdAt: new Date().toISOString() });
+    const envelope = {
+      id, title: 'Generated demo agreement', state: 'draft', createdAt: new Date().toISOString(),
+      sourceAssetId: assetId, pageCount: 2, pageOrder: [0, 1],
+      signers: [{ id: crypto.randomUUID(), displayName: 'Alex Example', role: 'Signer', order: 1, status: 'pending', identityAssurance: 'SELF_ATTESTED', deliveryStatus: 'NOT_SENT' }],
+      fields: [], deliveryStatus: 'NOT_SENT', demo: true
+    };
+    await putRecord('envelopes', envelope);
+    await refresh();
+    await openEnvelope(envelope);
+    notice.value = 'Demo created locally. No network request was made.';
+  } catch (error) { notice.value = error.message; }
+  finally { busy.value = false; }
+}
+
+async function openEnvelope(envelope) {
+  active.value = envelope;
+  pageIndex.value = 0;
+  const assets = await listRecords('document_assets');
+  const asset = assets.find((item) => item.id === envelope.sourceAssetId);
+  if (!asset) { notice.value = 'Source document is missing from the local vault.'; return; }
+  currentBytes.value = new Uint8Array(asset.bytes);
+  const info = await inspectPdf(currentBytes.value);
+  pageCount.value = info.pageCount;
+  await renderCurrentPage();
+}
+
+async function renderCurrentPage() {
+  if (!currentBytes.value || !pdfCanvas.value) return;
+  try {
+    const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+    if (!pdfDocument) pdfDocument = await pdfjs.getDocument({ data: currentBytes.value, disableWorker: true }).promise;
+    const page = await pdfDocument.getPage(pageIndex.value + 1);
+    const viewport = page.getViewport({ scale: 1.25 });
+    const canvas = pdfCanvas.value;
+    const context = canvas.getContext('2d');
+    canvas.width = Math.ceil(viewport.width);
+    canvas.height = Math.ceil(viewport.height);
+    if (renderTask) { try { renderTask.cancel(); } catch {} }
+    renderTask = page.render({ canvasContext: context, viewport });
+    await renderTask.promise;
+  } catch (error) {
+    notice.value = 'PDF preview failed: ' + error.message;
+  }
+}
+
+async function importFile(event) {
+  const file = event.target.files?.[0];
+  if (!file) return;
+  if (file.type !== 'application/pdf') { notice.value = 'This build currently imports PDF files only.'; return; }
+  busy.value = true;
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const info = await inspectPdf(bytes);
+    const assetId = crypto.randomUUID();
+    const envelope = {
+      id: crypto.randomUUID(), title: file.name, state: 'draft', createdAt: new Date().toISOString(),
+      sourceAssetId: assetId, pageCount: info.pageCount,
+      pageOrder: Array.from({ length: info.pageCount }, (_, index) => index),
+      signers: [], fields: [], deliveryStatus: 'NOT_SENT'
+    };
+    await putRecord('document_assets', { id: assetId, name: file.name, mimeType: file.type, bytes });
+    await putRecord('envelopes', envelope);
+    await refresh();
+    await openEnvelope(envelope);
+    notice.value = 'PDF imported into this device.';
+  } catch (error) { notice.value = 'Import failed: ' + error.message; }
+  finally { busy.value = false; event.target.value = ''; }
+}
+
+async function placeField(event) {
+  if (!placingField.value || !active.value || !pdfCanvas.value) return;
+  const rect = pdfCanvas.value.getBoundingClientRect();
+  const x = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+  const y = Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height));
+  const width = 0.24;
+  const height = fieldType.value === 'signature' ? 0.075 : 0.045;
+  const left = Math.max(0, Math.min(1 - width, x - width / 2));
+  const top = Math.max(0, Math.min(1 - height, y - height / 2));
+  const field = {
+    id: crypto.randomUUID(), type: fieldType.value, pageIndex: pageIndex.value,
+    rectPpm: {
+      x0: Math.round(left * 1e6), x1: Math.round((left + width) * 1e6),
+      y0: Math.round((1 - top - height) * 1e6), y1: Math.round((1 - top) * 1e6)
+    },
+    required: true, status: 'unassigned'
+  };
+  const updated = { ...active.value, fields: [...(active.value.fields || []), field], updatedAt: new Date().toISOString() };
+  await putRecord('envelopes', updated);
+  active.value = updated;
+  envelopes.value = envelopes.value.map((item) => item.id === updated.id ? updated : item);
+  placingField.value = false;
+  notice.value = 'Field placed and saved locally. No signature has been applied.';
+}
+
+function fieldStyle(field) {
+  const r = field.rectPpm;
+  return {
+    left: (r.x0 / 1e6 * 100) + '%',
+    top: ((1 - r.y1 / 1e6) * 100) + '%',
+    width: ((r.x1 - r.x0) / 1e6 * 100) + '%',
+    height: ((r.y1 - r.y0) / 1e6 * 100) + '%'
+  };
+}
+
+async function exportPreparedPdf() {
+  if (!active.value || !currentBytes.value) return;
+  const bytes = await exportVisiblePdf(currentBytes.value, active.value.fields || []);
+  const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = active.value.title.replace(/\.pdf$/i, '') + '-prepared.pdf';
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  notice.value = 'Prepared PDF downloaded with field outlines only. No signature was applied.';
+}
+
+async function removeDemo(envelope) {
+  if (!envelope.demo) return;
+  await deleteRecord('envelopes', envelope.id);
+  await refresh();
+  if (active.value?.id === envelope.id) {
+    active.value = null;
+    currentBytes.value = null;
+    pdfDocument = null;
+    pageCount.value = 0;
+  }
+  notice.value = 'Demo envelope deleted.';
+}
+
 onMounted(refresh);
 </script>
+
 <template>
 <div class="shell">
   <header class="topbar"><div class="brand"><span class="seal">S</span><div><b>SIGN-SEAL</b><small>DOCUMENT & EVIDENCE STUDIO</small></div></div><div class="status"><i></i> LOCAL ONLY <span>·</span> OFFLINE-FIRST</div></header>
@@ -22,8 +172,14 @@ onMounted(refresh);
       <div class="heading"><div><div class="eyebrow">YOUR PRIVATE WORKSPACE</div><h1>Documents, sealed locally.</h1><p>Prepare files and keep evidence on this device.</p></div><div class="actions"><label class="button secondary">Import PDF<input type="file" accept="application/pdf" hidden @change="importFile"></label><button class="button primary" :disabled="busy" @click="makeDemo">＋ New demo envelope</button></div></div>
       <div class="notice"><b>Trust & legal notice</b><p>{{disclosure}}</p></div>
       <div class="workspace">
-        <section class="documents"><div class="section-head"><h2>Recent envelopes</h2><span>{{envelopes.length}} LOCAL</span></div><div v-if="!envelopes.length" class="empty"><div class="empty-icon">▤</div><h3>Your workspace is clear</h3><p>Import a PDF or open a generated two-page demo to explore the local workflow.</p><button class="button primary" @click="makeDemo">Create demo envelope</button></div><button v-for="e in envelopes" :key="e.id" class="doc-row" :class="{chosen:active?.id===e.id}" @click="openEnvelope(e)"><span class="pdf-icon">PDF</span><span class="doc-meta"><b>{{e.title}}</b><small>{{e.pageCount}} pages · {{e.state}} · {{new Date(e.createdAt).toLocaleDateString()}}</small></span><span class="tag">{{e.demo?'DEMO':'DRAFT'}}</span></button></section>
-        <section class="preview"><div class="section-head"><h2>{{activeTitle}}</h2><span v-if="active">PDF PREVIEW</span></div><div v-if="pdfUrl" class="pdf-frame"><iframe :src="pdfUrl" title="Local PDF preview"></iframe><div class="preview-actions"><button class="button secondary" @click="exportSource">Download source PDF</button><button v-if="active?.demo" class="button danger" @click="removeDemo(active)">Delete demo</button></div></div><div v-else class="preview-empty"><div class="doc-illustration">▤</div><b>Document canvas</b><span>Select an envelope to inspect its PDF.</span></div></section>
+        <section class="documents"><div class="section-head"><h2>Recent envelopes</h2><span>{{envelopes.length}} LOCAL</span></div><div v-if="!envelopes.length" class="empty"><div class="empty-icon">▤</div><h3>Your workspace is clear</h3><p>Import a PDF or open a generated two-page demo to explore local document preparation.</p><button class="button primary" @click="makeDemo">Create demo envelope</button></div><button v-for="envelope in envelopes" :key="envelope.id" class="doc-row" :class="{chosen:active?.id===envelope.id}" @click="openEnvelope(envelope)"><span class="pdf-icon">PDF</span><span class="doc-meta"><b>{{envelope.title}}</b><small>{{envelope.pageCount}} pages · {{envelope.state}} · {{new Date(envelope.createdAt).toLocaleDateString()}}</small></span><span class="tag">{{envelope.demo?'DEMO':'DRAFT'}}</span></button></section>
+        <section class="preview"><div class="section-head"><h2>{{activeTitle}}</h2><span v-if="active">PDF PREVIEW</span></div><div v-if="currentBytes" class="pdf-frame">
+          <div class="page-toolbar"><button class="button secondary" :disabled="pageIndex===0" @click="pageIndex--;renderCurrentPage()">Previous</button><span>PAGE {{pageIndex+1}} / {{pageCount}}</span><button class="button secondary" :disabled="pageIndex>=pageCount-1" @click="pageIndex++;renderCurrentPage()">Next</button></div>
+          <div class="field-toolbar"><select v-model="fieldType" aria-label="Field type"><option value="signature">Signature</option><option value="initials">Initials</option><option value="date">Date</option><option value="text">Text</option></select><button class="button primary" :class="{placing:placingField}" @click="placingField=!placingField">{{placingField?'Cancel placement':'＋ Place field'}}</button><span>{{(active.fields||[]).length}} FIELDS</span></div>
+          <div class="page-scroll"><div class="page-stage" :class="{placing:placingField}"><canvas ref="pdfCanvas" @click="placeField"></canvas><div v-for="field in (active.fields||[]).filter(item=>item.pageIndex===pageIndex)" :key="field.id" class="field-marker" :style="fieldStyle(field)">{{field.type}}</div></div></div>
+          <div class="preview-actions"><button class="button secondary" @click="exportPreparedPdf">Export prepared PDF</button><button v-if="active?.demo" class="button danger" @click="removeDemo(active)">Delete demo</button></div>
+          <p class="preview-disclaimer">Field outlines are preparation metadata. Export does not create a signature or a standards-based PDF digital signature.</p>
+        </div><div v-else class="preview-empty"><div class="doc-illustration">▤</div><b>Document canvas</b><span>Select an envelope to inspect its PDF.</span></div></section>
       </div>
       <div class="footer-note"><span>◉ Data stays on this device</span><span>NOT SENT — share manually</span><span>{{notice}}</span></div>
     </section>
