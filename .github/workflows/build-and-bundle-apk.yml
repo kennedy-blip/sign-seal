@@ -1,4 +1,4 @@
-name: SIGN-SEAL build and bundle
+name: SIGN-SEAL web and Android build
 on:
   push:
     branches: [main]
@@ -6,7 +6,7 @@ on:
     branches: [main]
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
   actions: read
 jobs:
   build:
@@ -26,8 +26,23 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Generate npm lockfile and install dependencies
-        run: npm install
+      - name: Install locked dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+      - name: Commit generated npm lockfile
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          git add package-lock.json
+          if ! git diff --cached --quiet; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "chore: lock npm dependencies [skip ci]"
+            git push origin HEAD:main
+          fi
       - name: Run JavaScript integrity tests
         run: npm run test:js
       - name: Audit stack composition
@@ -38,10 +53,22 @@ jobs:
         run: |
           cargo test --manifest-path backend/rust/Cargo.toml
           cd backend/go && go test ./...
-      - name: Upload web build and generated lockfile
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+      - name: Generate Android project
+        run: |
+          if [ ! -d android ]; then npx cap add android; fi
+          npx cap sync android
+      - name: Build Android debug APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+      - name: Upload web build, APK and lockfile
         uses: actions/upload-artifact@v4
         with:
-          name: sign-seal-web-dist
+          name: sign-seal-builds
           path: |
             dist/
+            android/app/build/outputs/apk/debug/app-debug.apk
             package-lock.json
