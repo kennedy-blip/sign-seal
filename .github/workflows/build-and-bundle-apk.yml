@@ -36,6 +36,8 @@ jobs:
       - name: Commit generated npm lockfile
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
+          git fetch origin main
+          git rebase origin/main
           git add package-lock.json
           if ! git diff --cached --quiet; then
             git config user.name "github-actions[bot]"
