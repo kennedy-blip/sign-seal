@@ -5,6 +5,7 @@ import { putRecord, listRecords, deleteRecord } from './services/VaultStorage.js
 import { createEvidencePackage } from './services/EvidenceExport.js';
 import { recordSignerConsent } from './services/SignerWorkflow.js';
 import { shareOrDownload } from './services/ShareService.js';
+import { verifyEvidenceArchive } from './services/EvidenceVerify.js';
 
 const envelopes = ref([]);
 const active = ref(null);
@@ -19,6 +20,8 @@ const signerName = ref('');
 const consentAccepted = ref(false);
 const consentBusy = ref(false);
 const signerPassphrase = ref('');
+const verificationResult = ref(null);
+const verifyBusy = ref(false);
 const currentBytes = ref(null);
 let pdfDocument = null;
 let renderTask = null;
@@ -155,6 +158,18 @@ async function exportPreparedPdf() {
   notice.value = 'Prepared PDF shared or downloaded with field outlines only. No signature was applied.';
 }
 
+async function verifyEvidenceFile(event) {
+  const file = event.target.files?.[0];
+  if (!file) return;
+  verifyBusy.value = true;
+  verificationResult.value = null;
+  try {
+    verificationResult.value = await verifyEvidenceArchive(new Uint8Array(await file.arrayBuffer()));
+    notice.value = verificationResult.value.valid ? 'Evidence checks passed for the included archive.' : 'Evidence verification found a mismatch. Review the report.';
+  } catch (error) { notice.value = 'Evidence archive could not be verified: ' + error.message; }
+  finally { verifyBusy.value = false; event.target.value = ''; }
+}
+
 async function recordConsent() {
   if (!active.value || !currentBytes.value || !signerName.value.trim() || !consentAccepted.value) return;
   consentBusy.value = true;
@@ -212,10 +227,20 @@ onMounted(refresh);
 <div class="shell">
   <header class="topbar"><div class="brand"><span class="seal">S</span><div><b>SIGN-SEAL</b><small>DOCUMENT & EVIDENCE STUDIO</small></div></div><div class="status"><i></i> LOCAL ONLY <span>·</span> OFFLINE-FIRST</div></header>
   <main class="layout">
-    <aside class="rail"><div class="eyebrow">WORKSPACE</div><button class="nav active">▦ <span>Envelopes</span></button><button class="nav" @click="notice='Evidence verification UI is being built; no verification result is claimed yet.'">◈ <span>Verify evidence</span></button><div class="rail-foot">BUILD 70<br>DEVICE VAULT</div></aside>
+    <aside class="rail"><div class="eyebrow">WORKSPACE</div><button class="nav active">▦ <span>Envelopes</span></button><label class="nav verify-nav">◈ <span>Verify evidence</span><input type="file" accept=".zip,application/zip" hidden @change="verifyEvidenceFile"></label><div class="rail-foot">BUILD 70<br>DEVICE VAULT</div></aside>
     <section class="main">
       <div class="heading"><div><div class="eyebrow">YOUR PRIVATE WORKSPACE</div><h1>Documents, sealed locally.</h1><p>Prepare files and keep evidence on this device.</p></div><div class="actions"><label class="button secondary">Import PDF<input type="file" accept="application/pdf" hidden @change="importFile"></label><button class="button primary" :disabled="busy" @click="makeDemo">＋ New demo envelope</button></div></div>
       <div class="notice"><b>Trust & legal notice</b><p>{{disclosure}}</p></div>
+      <div v-if="verificationResult" class="verification-panel">
+        <div><b>{{verificationResult.valid ? "Evidence checks passed" : "Evidence mismatch detected"}}</b><p>{{verificationResult.trustNotice}}</p></div>
+        <ul>
+          <li>Document hash: {{verificationResult.documentHashMatches ? "MATCH" : "MISMATCH"}}</li>
+          <li>Audit chain: {{verificationResult.chain.valid ? "VALID" : "INVALID"}}</li>
+          <li>Event signatures: {{verificationResult.signedEventCount}} checked · {{verificationResult.signatureChecks.filter(item=>item.valid).length}} valid</li>
+          <li>Event count: {{verificationResult.countMatches ? "MATCH" : "MISMATCH"}}</li>
+        </ul>
+        <button class="button secondary" @click="verificationResult=null">Close report</button>
+      </div>
       <div class="workspace">
         <section class="documents"><div class="section-head"><h2>Recent envelopes</h2><span>{{envelopes.length}} LOCAL</span></div><div v-if="!envelopes.length" class="empty"><div class="empty-icon">▤</div><h3>Your workspace is clear</h3><p>Import a PDF or open a generated two-page demo to explore local document preparation.</p><button class="button primary" @click="makeDemo">Create demo envelope</button></div><button v-for="envelope in envelopes" :key="envelope.id" class="doc-row" :class="{chosen:active?.id===envelope.id}" @click="openEnvelope(envelope)"><span class="pdf-icon">PDF</span><span class="doc-meta"><b>{{envelope.title}}</b><small>{{envelope.pageCount}} pages · {{envelope.state}} · {{new Date(envelope.createdAt).toLocaleDateString()}}</small></span><span class="tag">{{envelope.demo?'DEMO':'DRAFT'}}</span></button></section>
         <section class="preview"><div class="section-head"><h2>{{activeTitle}}</h2><span v-if="active">PDF PREVIEW</span></div><div v-if="currentBytes" class="pdf-frame">
