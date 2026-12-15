@@ -33,6 +33,8 @@ jobs:
           else
             npm install
           fi
+      - name: Audit production dependency advisories
+        run: npm audit --omit=dev --audit-level=high
       - name: Commit generated npm lockfile
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
