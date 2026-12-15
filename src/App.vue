@@ -156,7 +156,7 @@ async function exportEvidencePackage() {
     const url = URL.createObjectURL(new Blob([bytes], { type: 'application/zip' }));
     const anchor = document.createElement('a');
     anchor.href = url;
-    anchor.download = active.value.title.replace(/\\.pdf$/i, '') + '-evidence.zip';
+    anchor.download = active.value.title.replace(/\.pdf$/i, '') + '-evidence.zip';
     anchor.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
     notice.value = manifest.evidenceStatus === 'PREPARATION_ONLY_NO_AUDIT_EVENTS'
